@@ -1,9 +1,14 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
+#include <chrono>
+#include <cerrno>
+#include <csignal>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <math.h>
+#include <pthread.h>
 #include <demo.grpc.pb.h>
 #include <grpc/health/v1/health.grpc.pb.h>
 
@@ -48,6 +53,29 @@ using opentelemetry::logs::EventId;
 
 namespace
 {
+  constexpr auto shutdown_timeout = std::chrono::seconds(9);
+  constexpr auto server_shutdown_timeout = std::chrono::seconds(4);
+
+  struct ServerShutdownResult
+  {
+    bool succeeded;
+    std::chrono::steady_clock::time_point deadline;
+  };
+
+  ServerShutdownResult makeServerShutdownResult(bool succeeded)
+  {
+    return {succeeded, std::chrono::steady_clock::now() + shutdown_timeout};
+  }
+
+  std::chrono::microseconds remainingShutdownTimeout(
+      std::chrono::steady_clock::time_point shutdown_deadline)
+  {
+    const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(
+        shutdown_deadline - std::chrono::steady_clock::now());
+    return remaining > std::chrono::microseconds::zero() ? remaining
+                                                          : std::chrono::microseconds(1);
+  }
+
   EventId eventName(nostd::string_view name) {
     // The OTLP exporter ignores the numeric EventId and exports only the event name.
     // Use 0 to satisfy the C++ API; revisit when the C++ SDK provides guidance.
@@ -128,10 +156,9 @@ class CurrencyService final : public oteldemo::CurrencyService::Service
     std::string span_name = "Currency/GetSupportedCurrencies";
     auto span =
         get_tracer("currency")->StartSpan(span_name,
-                                      {{semconv::rpc::kRpcSystem, "grpc"},
-                                       {semconv::rpc::kRpcService, "oteldemo.CurrencyService"},
-                                       {semconv::rpc::kRpcMethod, "GetSupportedCurrencies"},
-                                       {semconv::rpc::kRpcGrpcStatusCode, semconv::rpc::RpcGrpcStatusCodeValues::kOk}},
+                                      {{semconv::rpc::kRpcSystemName, semconv::rpc::RpcSystemNameValues::kGrpc},
+                                       {semconv::rpc::kRpcMethod, "oteldemo.CurrencyService/GetSupportedCurrencies"},
+                                       {semconv::rpc::kRpcResponseStatusCode, "OK"}},
                                       options);
     auto scope = get_tracer("currency")->WithActiveSpan(span);
 
@@ -144,7 +171,9 @@ class CurrencyService final : public oteldemo::CurrencyService::Service
     span->AddEvent("Currencies fetched, response sent back");
     span->SetStatus(StatusCode::kOk);
 
-    logger->Info(eventName("currency.get_supported_currencies"), "GetSupportedCurrencies successful");
+    logger->Info(eventName("currency.get_supported_currencies"), std::chrono::system_clock::now(),
+                 std::to_string(response->currency_codes_size()) +
+                     " supported currencies retrieved successfully");
 
     // Make sure to end your spans!
     span->End();
@@ -189,10 +218,9 @@ class CurrencyService final : public oteldemo::CurrencyService::Service
     std::string span_name = "Currency/Convert";
     auto span =
         get_tracer("currency")->StartSpan(span_name,
-                                      {{semconv::rpc::kRpcSystem, "grpc"},
-                                       {semconv::rpc::kRpcService, "oteldemo.CurrencyService"},
-                                       {semconv::rpc::kRpcMethod, "Convert"},
-                                       {semconv::rpc::kRpcGrpcStatusCode, semconv::rpc::RpcGrpcStatusCodeValues::kOk}},
+                                      {{semconv::rpc::kRpcSystemName, semconv::rpc::RpcSystemNameValues::kGrpc},
+                                       {semconv::rpc::kRpcMethod, "oteldemo.CurrencyService/Convert"},
+                                       {semconv::rpc::kRpcResponseStatusCode, "OK"}},
                                       options);
     auto scope = get_tracer("currency")->WithActiveSpan(span);
 
@@ -220,11 +248,11 @@ class CurrencyService final : public oteldemo::CurrencyService::Service
       span->AddEvent("Conversion successful, response sent back");
       span->SetStatus(StatusCode::kOk);
 
-      logger->Info(eventName("currency.conversion"),
-                   "conversion successful",
+      logger->Info(eventName("currency.conversion"), std::chrono::system_clock::now(),
+                   "Conversion successful",
                    opentelemetry::common::MakeAttributes(
-                       {{"currency.from", from_code.c_str()},
-                        {"currency.to", to_code.c_str()}}));
+                       {{"demo.exchange.from", from_code.c_str()},
+                        {"demo.exchange.to", to_code.c_str()}}));
       
       // End the span
       span->End();
@@ -234,7 +262,11 @@ class CurrencyService final : public oteldemo::CurrencyService::Service
       span->AddEvent("Conversion failed");
       span->SetStatus(StatusCode::kError);
 
-      logger->Error(eventName("currency.conversion_failed"), "conversion failure");
+      logger->Error(eventName("currency.conversion_failed"), std::chrono::system_clock::now(),
+                    "Conversion failed",
+                    opentelemetry::common::MakeAttributes(
+                        {{"demo.exchange.from", request->from().currency_code().c_str()},
+                         {"demo.exchange.to", request->to_code().c_str()}}));
 
       span->End();
       return Status::CANCELLED;
@@ -250,7 +282,7 @@ class CurrencyService final : public oteldemo::CurrencyService::Service
   }
 };
 
-void RunServer(uint16_t port)
+ServerShutdownResult RunServer(uint16_t port, const sigset_t& shutdown_signals)
 {
   std::string ip("0.0.0.0");
 
@@ -258,7 +290,7 @@ void RunServer(uint16_t port)
 
   if (ipv6_enabled != nullptr && std::string(ipv6_enabled) == "true") {
     ip = "[::]";
-    logger->Info(eventName("currency.server.ip_overwrite"),
+    logger->Info(eventName("currency.server.ip_overwrite"), std::chrono::system_clock::now(),
                  "Overwriting Localhost IP",
                  opentelemetry::common::MakeAttributes({{"server.address", ip.c_str()}}));
   }
@@ -274,15 +306,49 @@ void RunServer(uint16_t port)
   builder.AddListeningPort(address, grpc::InsecureServerCredentials());
 
   std::unique_ptr<Server> server(builder.BuildAndStart());
-  logger->Info(eventName("currency.server.started"),
+  if (server == nullptr) {
+    std::cerr << "Failed to start Currency Server\n";
+    return makeServerShutdownResult(false);
+  }
+
+  logger->Info(eventName("currency.server.started"), std::chrono::system_clock::now(),
                "Currency Server started",
                opentelemetry::common::MakeAttributes({{"server.address", address.c_str()}}));
+
+  int received_signal = 0;
+  const int signal_error = sigwait(&shutdown_signals, &received_signal);
+  if (signal_error != 0) {
+    std::cerr << "Failed to wait for shutdown signal: " << std::strerror(signal_error) << "\n";
+  } else {
+    const char* signal_name = received_signal == SIGTERM ? "SIGTERM" : "SIGINT";
+    const std::string shutdown_message =
+        std::string("Received ") + signal_name + ", shutting down Currency Server";
+    std::cout << shutdown_message << "\n";
+    logger->Info(eventName("currency.server.stopping"), std::chrono::system_clock::now(), shutdown_message);
+  }
+
+  const auto result = makeServerShutdownResult(signal_error == 0);
+  server->Shutdown(std::chrono::system_clock::now() + server_shutdown_timeout);
   server->Wait();
-  server->Shutdown();
+  return result;
 }
 }
 
 int main(int argc, char **argv) {
+
+  sigset_t shutdown_signals;
+  if (sigemptyset(&shutdown_signals) == -1 ||
+      sigaddset(&shutdown_signals, SIGINT) == -1 ||
+      sigaddset(&shutdown_signals, SIGTERM) == -1) {
+    std::cerr << "Failed to configure shutdown signals: " << std::strerror(errno) << "\n";
+    return 1;
+  }
+
+  const int signal_mask_error = pthread_sigmask(SIG_BLOCK, &shutdown_signals, nullptr);
+  if (signal_mask_error != 0) {
+    std::cerr << "Failed to block shutdown signals: " << std::strerror(signal_mask_error) << "\n";
+    return 1;
+  }
 
   if (argc < 2) {
     std::cout << "Usage: currency <port>";
@@ -291,12 +357,36 @@ int main(int argc, char **argv) {
 
   uint16_t port = atoi(argv[1]);
 
-  initTracer();
-  initMeter();
-  initLogger();
+  auto tracer_provider = initTracer();
+  auto meter_provider = initMeter();
+  auto logger_provider = initLogger();
   currency_counter = initIntCounter("demo.exchange.conversions", version);
   logger = getLogger(name);
-  RunServer(port);
 
-  return 0;
+  const auto server_shutdown = RunServer(port, shutdown_signals);
+  const bool tracer_shutdown =
+      tracer_provider->Shutdown(remainingShutdownTimeout(server_shutdown.deadline));
+  if (!tracer_shutdown) {
+    std::cerr << "Tracer provider shutdown failed\n";
+  }
+
+  const bool meter_flush =
+      meter_provider->ForceFlush(remainingShutdownTimeout(server_shutdown.deadline));
+  if (!meter_flush) {
+    std::cerr << "Meter provider flush failed\n";
+  }
+
+  const bool meter_shutdown =
+      meter_provider->Shutdown(remainingShutdownTimeout(server_shutdown.deadline));
+  if (!meter_shutdown) {
+    std::cerr << "Meter provider shutdown failed\n";
+  }
+
+  const bool logger_shutdown =
+      logger_provider->Shutdown(remainingShutdownTimeout(server_shutdown.deadline));
+  if (!logger_shutdown) {
+    std::cerr << "Logger provider shutdown failed\n";
+  }
+
+  return server_shutdown.succeeded ? 0 : 1;
 }

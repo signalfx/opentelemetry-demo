@@ -46,7 +46,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 175M
+          memory: 500M
     restart: unless-stopped
     environment:
       - "GF_INSTALL_PLUGINS=grafana-opensearch-datasource"
@@ -145,7 +145,7 @@ services:
       context: ./
       dockerfile: ${OPAMP_SERVER_DOCKERFILE}
       args:
-        OPAMP_GO_REF: ${OPAMP_GO_REF}
+        OPAMP_GO_VERSION: ${OPAMP_GO_VERSION}
       cache_from:
         - ${IMAGE_NAME}:${IMAGE_VERSION}-opamp-server
     deploy:
@@ -203,6 +203,14 @@ services:
         condition: service_healthy
 
   cart:
+    environment:
+      - OPAMP_SERVER_ENDPOINT=wss://${OPAMP_SERVER_HOST}:4320/v1/opamp
+      - OPAMP_SERVER_TLS_INSECURE_SKIP_VERIFY=true
+    depends_on:
+      opamp-server:
+        condition: service_healthy
+
+  product-catalog:
     environment:
       - OPAMP_SERVER_ENDPOINT=wss://${OPAMP_SERVER_HOST}:4320/v1/opamp
       - OPAMP_SERVER_TLS_INSECURE_SKIP_VERIFY=true

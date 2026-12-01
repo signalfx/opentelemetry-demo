@@ -15,9 +15,9 @@ SIGNAL_MATRIX = {
     "checkout": {"traces": True, "metrics": True, "logs": True},
     "currency": {"traces": True, "metrics": True, "logs": True},
     "email": {"traces": True, "metrics": True, "logs": True},
-    "frontend": {"traces": True, "metrics": True, "logs": False},
+    "frontend": {"traces": True, "metrics": True, "logs": True},
     "frontend-proxy": {"traces": True, "metrics": True, "logs": True},
-    "frontend-web": {"traces": True, "metrics": True, "logs": False},
+    "frontend-web": {"traces": True, "metrics": True, "logs": True},
     "image-provider": {"traces": True, "metrics": True, "logs": False},
     "kafka": {"traces": False, "metrics": True, "logs": True},
     "payment": {"traces": True, "metrics": True, "logs": True},
@@ -29,17 +29,18 @@ SIGNAL_MATRIX = {
     "fraud-detection": {"traces": True, "metrics": True, "logs": True},
     "load-generator": {"traces": True, "metrics": True, "logs": True},
     # Agentic services (compose.agent.yaml only): traces via Traceloop SDK /
-    # OTel SDK; no OTLP metrics or log exporters configured.
-    "agent":   {"traces": True, "metrics": False, "logs": False},
-    "mcp":     {"traces": True, "metrics": False, "logs": False},
-    "chatbot": {"traces": True, "metrics": False, "logs": False},
+    # OTel SDK; no log exporters configured.
+    "agent":   {"traces": True, "metrics": True, "logs": False},
+    "mcp":     {"traces": True, "metrics": True, "logs": False},
+    "chatbot": {"traces": True, "metrics": True, "logs": False},
 }
 
 # Services excluded from minimal scope:
 # - accounting, fraud-detection, kafka: require Kafka (not in minimal compose)
-# - frontend-web: browser-originated telemetry only appears while k6's browser
-#   scenario (K6_BROWSER_ENABLED) drives the frontend; its single browser VU
-#   generates it too slowly to assert reliably within the minimal test timeout
+# - frontend-web: LOCUST_BROWSER_TRAFFIC_ENABLED is on in every scope, but
+#   LOCUST_BROWSER_USER_WEIGHT (1) is low relative to LOCUST_HTTP_USER_WEIGHT
+#   (9), so browser-driven telemetry is too infrequent to reliably land within
+#   the test timeout
 FULL_ONLY_SERVICES = {"accounting", "fraud-detection", "frontend-web", "kafka"}
 
 # Services that only run when compose.agent.yaml is included (make start-agentic).

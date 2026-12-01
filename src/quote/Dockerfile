@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
-FROM ghcr.io/mlocati/php-extension-installer:2.11.12@sha256:b6d3fa381b9ba5cf051117c1c601d6a523b590e534bf3d56eb4fbe352949c138 AS installer
+FROM ghcr.io/mlocati/php-extension-installer:2.13.4@sha256:584fcc217b94a10187367552f6571cd8680ee4bf22bd752f1087a7d55e35e7de AS installer
 
-FROM docker.io/library/composer:2.10.2@sha256:4d71c3c2109c61d5415544264b59ad4087e4c5b7244481723664138fd36d5040 AS vendor
+FROM docker.io/library/composer:2.11.3@sha256:5b2137f112f939a92788ceb5e55f54859d9dbf467a44037cf7760bdda949f365 AS vendor
 
 WORKDIR /tmp/
 
-COPY ./src/quote/composer.json composer.json
+COPY ./src/quote/composer.json ./src/quote/composer.lock ./
 
 RUN composer install \
     --ignore-platform-reqs \
@@ -18,7 +18,7 @@ RUN composer install \
     --no-dev \
     --prefer-dist
 
-FROM docker.io/library/php:8.5.9-cli-alpine3.24@sha256:0554eb53778b5316f6b9a3447c9dfa3cf2141c0c02ff816c42cdc9aa240a34aa
+FROM docker.io/library/php:8.5.13-cli-alpine3.24@sha256:b9d7db51a2b83c41420ba04de0b90e6078d4b6440e5cc480fc4dc51b18e0b6db
 
 COPY --from=installer /usr/bin/install-php-extensions /usr/local/bin/
 
@@ -34,6 +34,7 @@ COPY ./src/quote/app/ app/
 COPY ./src/quote/public/ public/
 COPY ./src/quote/src/ src/
 
+ARG QUOTE_PORT=8090
 EXPOSE ${QUOTE_PORT}
 
 CMD ["php", "public/index.php"]
